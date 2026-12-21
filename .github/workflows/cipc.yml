@@ -1,0 +1,46 @@
+name: Build Discord Phoenix Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: 'Sistema operacional de destino'
+        required: true
+        default: 'windows-latest'
+        type: choice
+        options:
+          - windows-latest
+          - ubuntu-latest
+          - macos-latest
+      experiments:
+        description: 'Ativar Experiments nas Configurações'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Gerar build Desktop
+        run: |
+          if [ "${{ inputs.experiments }}" = "true" ]; then
+            node scripts/patchDesktop.ts --output discord-phoenix
+          else
+            node scripts/patchDesktop.ts --no-experiments --output discord-phoenix
+          fi
+        shell: bash
+
+      - name: Disponibilizar pasta para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: discord-phoenix-${{ inputs.os }}
+          path: discord-phoenix
