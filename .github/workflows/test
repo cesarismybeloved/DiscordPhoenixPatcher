@@ -1,0 +1,125 @@
+name: Inspect Discord Phoenix
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Plataforma do build
+        type: choice
+        default: linux
+        options:
+          - linux
+          - win
+          - osx
+      architecture:
+        description: Arquitetura
+        type: choice
+        default: x64
+        options:
+          - x64
+          - arm64
+      include_full_distro:
+        description: Incluir full.distro zipado no artefato (arquivo grande)
+        type: boolean
+        default: false
+      run_patcher:
+        description: Tambem rodar scripts/patchDesktop.ts (se existir no repo)
+        type: boolean
+        default: false
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download full.distro and list contents
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ARCH: ${{ inputs.architecture }}
+        run: |
+          mkdir -p out
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { pipeline } from "node:stream/promises";
+            import { createBrotliDecompress } from "node:zlib";
+
+            const platform = process.env.PLATFORM;
+            const arch = process.env.ARCH;
+            const manifestUrl = `https://updates.discord.com/distributions/phoenix/manifests/latest?platform=${platform}&arch=${arch}&channel=development`;
+            const res = await fetch(manifestUrl);
+            if (!res.ok) throw new Error(`Manifest HTTP ${res.status}`);
+            const data = await res.json();
+            const full = data.full;
+            console.log("Version:", full.host_version.join("."));
+            console.log("Size:", full.package_size);
+            console.log("SHA256:", full.package_sha256);
+
+            const dl = await fetch(full.url);
+            if (!dl.ok || !dl.body) throw new Error(`Download HTTP ${dl.status}`);
+            await pipeline(dl.body, fs.createWriteStream("out/full.distro"));
+
+            fs.writeFileSync("out/manifest.json", JSON.stringify(full, null, 2));
+            await pipeline(
+              fs.createReadStream("out/full.distro"),
+              createBrotliDecompress(),
+              fs.createWriteStream("out/full.tar")
+            );
+          '
+          tar -tf out/full.tar | sort > out/file-list.txt
+          grep -iE '\.(png|jpg|jpeg|svg|webp|gif|apng|ico|css|html|js|mjs|json|wasm|asar|pak|ttf|woff2?)$' out/file-list.txt > out/assets-only.txt || true
+          echo "Total de entradas: $(wc -l < out/file-list.txt)"
+          echo "Possiveis assets/UI: $(wc -l < out/assets-only.txt)"
+
+      - name: Optional run patchDesktop.ts
+        if: ${{ inputs.run_patcher }}
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ARCH: ${{ inputs.architecture }}
+        run: |
+          if [ -f "scripts/patchDesktop.ts" ]; then
+            SHA256=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("out/manifest.json","utf8")).package_sha256)')
+            node scripts/patchDesktop.ts \
+              --input out/full.distro \
+              --sha256 "$SHA256" \
+              --platform "$PLATFORM" \
+              --architecture "$ARCH" \
+              --output out/discord-phoenix-patched.zip
+          else
+            echo "scripts/patchDesktop.ts nao encontrado no repositorio."
+          fi
+
+      - name: Zip full.distro (optional)
+        if: ${{ inputs.include_full_distro }}
+        run: zip -j out/full-distro.zip out/full.distro
+
+      - name: Upload file list and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-file-list-${{ inputs.platform }}-${{ inputs.architecture }}
+          path: |
+            out/file-list.txt
+            out/assets-only.txt
+            out/manifest.json
+
+      - name: Upload full.distro zip (optional)
+        if: ${{ inputs.include_full_distro }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-full-distro-${{ inputs.platform }}-${{ inputs.architecture }}
+          path: out/full-distro.zip
+
+      - name: Upload patched build (optional)
+        if: ${{ inputs.run_patcher }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-patched-${{ inputs.platform }}-${{ inputs.architecture }}
+          path: out/discord-phoenix-patched.zip
